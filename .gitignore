@@ -3,3 +3,4 @@ dist
 .env
 api/.env
 app/dist
+*.csv

@@ -3,6 +3,15 @@ export interface DeviceType {
   name: string;
 }
 
+export interface Device {
+  id: number;
+  serial_number: string;
+  imei1: string | null;
+  imei2: string | null;
+  colour: string | null;
+  model_name: string | null;
+}
+
 export interface Part {
   id: number;
   damage_type_id: number;
@@ -32,6 +41,11 @@ export interface RepairLog {
   serial_number: string;
   review_date: string;
   created_at: string;
+  loop_care: boolean | number;
+  notes: string | null;
+  customer_name: string | null;
+  customer_contact: string | null;
+  repair_completed_date: string | null;
   items: RepairLogItem[];
 }
 

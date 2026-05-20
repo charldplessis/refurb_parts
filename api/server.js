@@ -54,15 +54,45 @@ async function initDB() {
     `);
 
     await conn.query(`
+      CREATE TABLE IF NOT EXISTS devices (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        serial_number VARCHAR(100) UNIQUE NOT NULL,
+        imei1 VARCHAR(30),
+        imei2 VARCHAR(30),
+        colour VARCHAR(50),
+        model_name VARCHAR(100),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    try { await conn.query(`ALTER TABLE devices ADD COLUMN IF NOT EXISTS colour VARCHAR(50)`); } catch {}
+
+    await conn.query(`
       CREATE TABLE IF NOT EXISTS repair_logs (
         id INT AUTO_INCREMENT PRIMARY KEY,
         device_type_id INT NOT NULL,
         serial_number VARCHAR(100) NOT NULL,
         review_date DATE NOT NULL,
+        loop_care BOOLEAN DEFAULT FALSE,
+        notes TEXT,
+        customer_name VARCHAR(100),
+        customer_contact VARCHAR(100),
+        repair_completed_date DATE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (device_type_id) REFERENCES device_types(id)
       )
     `);
+
+    // Migrate: add columns to repair_logs if they don't exist yet
+    const alterCols = [
+      `ALTER TABLE repair_logs ADD COLUMN IF NOT EXISTS loop_care BOOLEAN DEFAULT FALSE`,
+      `ALTER TABLE repair_logs ADD COLUMN IF NOT EXISTS notes TEXT`,
+      `ALTER TABLE repair_logs ADD COLUMN IF NOT EXISTS customer_name VARCHAR(100)`,
+      `ALTER TABLE repair_logs ADD COLUMN IF NOT EXISTS customer_contact VARCHAR(100)`,
+      `ALTER TABLE repair_logs ADD COLUMN IF NOT EXISTS repair_completed_date DATE`,
+    ];
+    for (const sql of alterCols) {
+      try { await conn.query(sql); } catch {}
+    }
 
     await conn.query(`
       CREATE TABLE IF NOT EXISTS repair_log_items (
@@ -88,13 +118,15 @@ async function initDB() {
         'LCD and Charging port', 'LCD Damage', 'Not powering on', 'PCB',
         'Rubber Foot', 'Safety Label', 'Screen', 'Software',
         'Speaker not working', 'Speakers', 'Top Housing', 'Water Damage',
-        'Damaged button',
       ];
-      const unique = [...new Set(damageTypes)];
-      for (const name of unique) {
+      for (const name of damageTypes) {
         await conn.query('INSERT INTO damage_types (name) VALUES (?)', [name]);
       }
     }
+
+    // Ensure device type names are correctly capitalised
+    await conn.query(`UPDATE device_types SET name = 'The Loop' WHERE LOWER(name) = 'the loop'`);
+    await conn.query(`UPDATE device_types SET name = 'The Loop Phone' WHERE LOWER(name) = 'the loop phone'`);
 
     console.log('Database initialized');
   } finally {
@@ -231,6 +263,69 @@ app.delete('/api/parts/:id', async (req, res) => {
   }
 });
 
+// ── Devices (registry) ────────────────────────────────────────
+app.get('/api/devices', async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM devices ORDER BY serial_number');
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/devices/lookup', async (req, res) => {
+  try {
+    const { serial } = req.query;
+    const [[device]] = await pool.query(
+      'SELECT * FROM devices WHERE serial_number = ?',
+      [serial]
+    );
+    res.json(device || null);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/devices/import', async (req, res) => {
+  try {
+    const { devices } = req.body;
+    if (!devices || devices.length === 0) return res.json({ imported: 0 });
+
+    const batchSize = 500;
+    let imported = 0;
+    for (let i = 0; i < devices.length; i += batchSize) {
+      const batch = devices.slice(i, i + batchSize).filter(d => d.serial_number);
+      if (batch.length === 0) continue;
+      const placeholders = batch.map(() => '(?,?,?,?)').join(',');
+      const values = batch.flatMap(d => [
+        d.serial_number,
+        d.imei1 || null,
+        d.imei2 || null,
+        d.colour || null,
+      ]);
+      await pool.query(
+        `INSERT INTO devices (serial_number, imei1, imei2, colour) VALUES ${placeholders}
+         ON DUPLICATE KEY UPDATE
+           imei1 = VALUES(imei1), imei2 = VALUES(imei2), colour = VALUES(colour)`,
+        values
+      );
+      imported += batch.length;
+    }
+    res.json({ imported });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/devices/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM devices WHERE id = ?', [req.params.id]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ── Repair Logs ───────────────────────────────────────────────
 app.get('/api/repair-logs', async (req, res) => {
   try {
@@ -260,10 +355,15 @@ app.post('/api/repair-logs', async (req, res) => {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    const { device_type_id, serial_number, review_date, items = [] } = req.body;
+    const {
+      device_type_id, serial_number, review_date, items = [],
+      loop_care = false, notes = '', customer_name = '', customer_contact = '',
+    } = req.body;
     const [result] = await conn.query(
-      'INSERT INTO repair_logs (device_type_id, serial_number, review_date) VALUES (?, ?, ?)',
-      [device_type_id, serial_number, review_date]
+      `INSERT INTO repair_logs
+         (device_type_id, serial_number, review_date, loop_care, notes, customer_name, customer_contact)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [device_type_id, serial_number, review_date, loop_care ? 1 : 0, notes, customer_name, customer_contact]
     );
     const logId = result.insertId;
     for (const item of items) {
@@ -279,6 +379,25 @@ app.post('/api/repair-logs', async (req, res) => {
     res.status(500).json({ error: err.message });
   } finally {
     conn.release();
+  }
+});
+
+app.put('/api/repair-logs/:id', async (req, res) => {
+  try {
+    const {
+      loop_care, notes, customer_name, customer_contact, repair_completed_date,
+    } = req.body;
+    await pool.query(
+      `UPDATE repair_logs SET
+         loop_care = ?, notes = ?, customer_name = ?,
+         customer_contact = ?, repair_completed_date = ?
+       WHERE id = ?`,
+      [loop_care ? 1 : 0, notes || null, customer_name || null,
+       customer_contact || null, repair_completed_date || null, req.params.id]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -300,39 +419,32 @@ app.get('/api/dashboard', async (req, res) => {
     const end = `${year}-${mon}-31`;
 
     const [[{ total_repairs }]] = await pool.query(
-      `SELECT COUNT(*) as total_repairs FROM repair_logs
-       WHERE review_date BETWEEN ? AND ?`,
+      `SELECT COUNT(*) as total_repairs FROM repair_logs WHERE review_date BETWEEN ? AND ?`,
       [start, end]
     );
-
     const [[{ total_items }]] = await pool.query(
       `SELECT COUNT(*) as total_items FROM repair_log_items rli
        JOIN repair_logs rl ON rl.id = rli.repair_log_id
        WHERE rl.review_date BETWEEN ? AND ?`,
       [start, end]
     );
-
     const [byDevice] = await pool.query(
       `SELECT dt.name, COUNT(rl.id) as count
        FROM repair_logs rl
        JOIN device_types dt ON dt.id = rl.device_type_id
        WHERE rl.review_date BETWEEN ? AND ?
-       GROUP BY dt.id, dt.name
-       ORDER BY count DESC`,
+       GROUP BY dt.id, dt.name ORDER BY count DESC`,
       [start, end]
     );
-
     const [byDamage] = await pool.query(
       `SELECT dmt.name, COUNT(rli.id) as count
        FROM repair_log_items rli
        JOIN repair_logs rl ON rl.id = rli.repair_log_id
        JOIN damage_types dmt ON dmt.id = rli.damage_type_id
        WHERE rl.review_date BETWEEN ? AND ?
-       GROUP BY dmt.id, dmt.name
-       ORDER BY count DESC`,
+       GROUP BY dmt.id, dmt.name ORDER BY count DESC`,
       [start, end]
     );
-
     const [byPart] = await pool.query(
       `SELECT
          COALESCE(p.name, '(no part)') as part,
@@ -345,8 +457,7 @@ app.get('/api/dashboard', async (req, res) => {
        JOIN damage_types dmt ON dmt.id = rli.damage_type_id
        LEFT JOIN parts p ON p.id = rli.part_id
        WHERE rl.review_date BETWEEN ? AND ?
-       GROUP BY rli.part_id, dmt.id
-       ORDER BY total DESC`,
+       GROUP BY rli.part_id, dmt.id ORDER BY total DESC`,
       [start, end]
     );
 

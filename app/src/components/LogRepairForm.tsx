@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api } from '../api';
-import type { DeviceType, DamageType, RepairLogItemDraft } from '../types';
+import type { DeviceType, DamageType, Device, RepairLogItemDraft } from '../types';
 
 interface DamageItemState {
   damage_type_id: number;
@@ -16,16 +16,40 @@ export default function LogRepairForm() {
   const [deviceTypeId, setDeviceTypeId] = useState('');
   const [serialNumber, setSerialNumber] = useState('');
   const [reviewDate, setReviewDate] = useState(today());
+  const [loopCare, setLoopCare] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [customerContact, setCustomerContact] = useState('');
   const [damageItems, setDamageItems] = useState<DamageItemState[]>([]);
+
+  const [deviceInfo, setDeviceInfo] = useState<Device | null>(null);
+  const [lookingUp, setLookingUp] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
 
+  const lookupTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     api.get('/api/device-types').then(setDeviceTypes);
     api.get('/api/damage-types').then(setDamageTypes);
   }, []);
+
+  function handleSerialChange(val: string) {
+    setSerialNumber(val);
+    setDeviceInfo(null);
+    if (lookupTimer.current) clearTimeout(lookupTimer.current);
+    if (val.trim().length >= 6) {
+      lookupTimer.current = setTimeout(async () => {
+        setLookingUp(true);
+        const result = await api.get(`/api/devices/lookup?serial=${encodeURIComponent(val.trim())}`);
+        setDeviceInfo(result);
+        if (result?.customer_name && !customerName) setCustomerName(result.customer_name);
+        setLookingUp(false);
+      }, 500);
+    }
+  }
 
   function addDamageItem() {
     setDamageItems(prev => [...prev, { damage_type_id: 0, selectedParts: [] }]);
@@ -37,9 +61,7 @@ export default function LogRepairForm() {
 
   function setDamageTypeForItem(idx: number, damage_type_id: number) {
     setDamageItems(prev =>
-      prev.map((item, i) =>
-        i === idx ? { damage_type_id, selectedParts: [] } : item
-      )
+      prev.map((item, i) => i === idx ? { damage_type_id, selectedParts: [] } : item)
     );
   }
 
@@ -50,9 +72,8 @@ export default function LogRepairForm() {
         const exists = item.selectedParts.find(p => p.part_id === partId);
         if (exists) {
           return { ...item, selectedParts: item.selectedParts.filter(p => p.part_id !== partId) };
-        } else {
-          return { ...item, selectedParts: [...item.selectedParts, { part_id: partId, action: 'replaced' }] };
         }
+        return { ...item, selectedParts: [...item.selectedParts, { part_id: partId, action: 'replaced' }] };
       })
     );
   }
@@ -61,12 +82,7 @@ export default function LogRepairForm() {
     setDamageItems(prev =>
       prev.map((item, i) => {
         if (i !== idx) return item;
-        return {
-          ...item,
-          selectedParts: item.selectedParts.map(p =>
-            p.part_id === partId ? { ...p, action } : p
-          ),
-        };
+        return { ...item, selectedParts: item.selectedParts.map(p => p.part_id === partId ? { ...p, action } : p) };
       })
     );
   }
@@ -97,13 +113,16 @@ export default function LogRepairForm() {
         device_type_id: Number(deviceTypeId),
         serial_number: serialNumber.trim(),
         review_date: reviewDate,
+        loop_care: loopCare,
+        notes,
+        customer_name: customerName,
+        customer_contact: customerContact,
         items,
       });
       setSuccess(true);
-      setSerialNumber('');
-      setDeviceTypeId('');
-      setReviewDate(today());
-      setDamageItems([]);
+      setSerialNumber(''); setDeviceTypeId(''); setReviewDate(today());
+      setLoopCare(false); setNotes(''); setCustomerName(''); setCustomerContact('');
+      setDamageItems([]); setDeviceInfo(null);
       setTimeout(() => setSuccess(false), 4000);
     } catch {
       setError('Failed to save repair log. Please try again.');
@@ -129,9 +148,10 @@ export default function LogRepairForm() {
       )}
 
       <form onSubmit={handleSubmit}>
-        <div className="card" style={{ marginBottom: 20 }}>
-          <div className="form-row-3">
-            <div className="form-group">
+        {/* Device + date */}
+        <div className="card" style={{ marginBottom: 16 }}>
+          <div className="form-row-3" style={{ marginBottom: 0 }}>
+            <div className="form-group" style={{ marginBottom: 0 }}>
               <label>Device Type</label>
               <select value={deviceTypeId} onChange={e => setDeviceTypeId(e.target.value)} required>
                 <option value="">Select device…</option>
@@ -140,36 +160,94 @@ export default function LogRepairForm() {
                 ))}
               </select>
             </div>
-            <div className="form-group">
+            <div className="form-group" style={{ marginBottom: 0 }}>
               <label>Serial Number</label>
               <input
                 type="text"
                 value={serialNumber}
-                onChange={e => setSerialNumber(e.target.value)}
-                placeholder="e.g. LPH-2024-001"
+                onChange={e => handleSerialChange(e.target.value)}
+                placeholder="e.g. ORHGZAD3P64000351"
                 required
               />
             </div>
-            <div className="form-group">
+            <div className="form-group" style={{ marginBottom: 0 }}>
               <label>Review Date</label>
-              <input
-                type="date"
-                value={reviewDate}
-                onChange={e => setReviewDate(e.target.value)}
-                required
-              />
+              <input type="date" value={reviewDate} onChange={e => setReviewDate(e.target.value)} required />
             </div>
+          </div>
+
+          {/* Device info lookup result */}
+          {lookingUp && (
+            <div style={{ marginTop: 12, fontSize: 12, color: 'var(--text-muted)' }}>Looking up serial…</div>
+          )}
+          {deviceInfo && (
+            <div style={{
+              marginTop: 12,
+              background: 'var(--bg-sidebar)',
+              border: '1px solid var(--accent)',
+              borderRadius: 'var(--radius)',
+              padding: '10px 14px',
+              display: 'flex',
+              gap: 24,
+              flexWrap: 'wrap',
+              fontSize: 13,
+            }}>
+              <div><span style={{ color: 'var(--text-muted)', marginRight: 6 }}>IMEI1</span><strong>{deviceInfo.imei1 || '—'}</strong></div>
+              <div><span style={{ color: 'var(--text-muted)', marginRight: 6 }}>IMEI2</span><strong>{deviceInfo.imei2 || '—'}</strong></div>
+              <div><span style={{ color: 'var(--text-muted)', marginRight: 6 }}>Colour</span><strong>{deviceInfo.colour || '—'}</strong></div>
+            </div>
+          )}
+          {!lookingUp && serialNumber.trim().length >= 6 && !deviceInfo && (
+            <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-muted)' }}>
+              Serial not found in device registry.
+            </div>
+          )}
+        </div>
+
+        {/* Customer + Loop Care */}
+        <div className="card" style={{ marginBottom: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
+            <label
+              style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', textTransform: 'none', fontSize: 13, fontWeight: 500, color: 'var(--text-primary)', letterSpacing: 0 }}
+            >
+              <input
+                type="checkbox"
+                checked={loopCare}
+                onChange={e => setLoopCare(e.target.checked)}
+                style={{ width: 16, height: 16, accentColor: 'var(--accent)', cursor: 'pointer' }}
+              />
+              Loop Care
+            </label>
+          </div>
+          <div className="form-row">
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label>Customer Name</label>
+              <input type="text" value={customerName} onChange={e => setCustomerName(e.target.value)} placeholder="Full name" />
+            </div>
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label>Customer Contact</label>
+              <input type="text" value={customerContact} onChange={e => setCustomerContact(e.target.value)} placeholder="Phone or email" />
+            </div>
+          </div>
+          <div className="form-group" style={{ marginTop: 14, marginBottom: 0 }}>
+            <label>Notes</label>
+            <textarea
+              value={notes}
+              onChange={e => setNotes(e.target.value)}
+              placeholder="Any additional notes about this repair…"
+              rows={3}
+              style={{ resize: 'vertical' }}
+            />
           </div>
         </div>
 
+        {/* Damage Items */}
         <div className="section-header" style={{ marginBottom: 12 }}>
           <div>
             <div className="section-title">Damage Items</div>
             <div className="section-subtitle">Add one entry per damage type observed.</div>
           </div>
-          <button type="button" className="btn btn-ghost" onClick={addDamageItem}>
-            + Add Damage Item
-          </button>
+          <button type="button" className="btn btn-ghost" onClick={addDamageItem}>+ Add Damage Item</button>
         </div>
 
         {damageItems.length === 0 && (
@@ -185,22 +263,12 @@ export default function LogRepairForm() {
               <div className="damage-item-header">
                 <div className="form-group" style={{ marginBottom: 0, flex: 1, marginRight: 12 }}>
                   <label>Damage Type</label>
-                  <select
-                    value={item.damage_type_id || ''}
-                    onChange={e => setDamageTypeForItem(idx, Number(e.target.value))}
-                  >
+                  <select value={item.damage_type_id || ''} onChange={e => setDamageTypeForItem(idx, Number(e.target.value))}>
                     <option value="">Select damage type…</option>
-                    {damageTypes.map(d => (
-                      <option key={d.id} value={d.id}>{d.name}</option>
-                    ))}
+                    {damageTypes.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
                   </select>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-danger btn-sm"
-                  style={{ marginTop: 18 }}
-                  onClick={() => removeDamageItem(idx)}
-                >
+                <button type="button" className="btn btn-danger btn-sm" style={{ marginTop: 18 }} onClick={() => removeDamageItem(idx)}>
                   Remove
                 </button>
               </div>
@@ -214,38 +282,18 @@ export default function LogRepairForm() {
                       const sp = item.selectedParts.find(p => p.part_id === part.id);
                       return (
                         <div key={part.id} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          <label
-                            className={`part-check${isChecked ? ' checked' : ''}`}
-                            onClick={() => togglePart(idx, part.id)}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => togglePart(idx, part.id)}
-                              onClick={e => e.stopPropagation()}
-                            />
+                          <label className={`part-check${isChecked ? ' checked' : ''}`} onClick={() => togglePart(idx, part.id)}>
+                            <input type="checkbox" checked={isChecked} onChange={() => togglePart(idx, part.id)} onClick={e => e.stopPropagation()} />
                             {part.name}
                           </label>
                           {isChecked && sp && (
                             <div className="action-radios">
                               <label className="radio-option">
-                                <input
-                                  type="radio"
-                                  name={`action-${idx}-${part.id}`}
-                                  value="replaced"
-                                  checked={sp.action === 'replaced'}
-                                  onChange={() => setPartAction(idx, part.id, 'replaced')}
-                                />
+                                <input type="radio" name={`action-${idx}-${part.id}`} value="replaced" checked={sp.action === 'replaced'} onChange={() => setPartAction(idx, part.id, 'replaced')} />
                                 Replaced
                               </label>
                               <label className="radio-option">
-                                <input
-                                  type="radio"
-                                  name={`action-${idx}-${part.id}`}
-                                  value="repaired"
-                                  checked={sp.action === 'repaired'}
-                                  onChange={() => setPartAction(idx, part.id, 'repaired')}
-                                />
+                                <input type="radio" name={`action-${idx}-${part.id}`} value="repaired" checked={sp.action === 'repaired'} onChange={() => setPartAction(idx, part.id, 'repaired')} />
                                 Repaired
                               </label>
                             </div>
@@ -256,10 +304,9 @@ export default function LogRepairForm() {
                   </div>
                 </>
               )}
-
               {dt && dt.parts.length === 0 && (
                 <div style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 8 }}>
-                  No parts configured for this damage type. Add them in Admin.
+                  No parts configured for this damage type — add them in Admin.
                 </div>
               )}
             </div>
