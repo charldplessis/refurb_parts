@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { api } from '../api';
 import type { DamageType, DeviceType, Part } from '../types';
 
@@ -25,26 +25,6 @@ function SimpleModal({ title, value, onSave, onClose }: {
   );
 }
 
-// ── CSV parser (IMEI1,IMEI2,SERIAL,COLOUR) ──────────────────
-function parseDeviceCSV(text: string) {
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-  if (lines.length < 2) return [];
-  const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
-  const imei1Idx = headers.indexOf('imei1');
-  const imei2Idx = headers.indexOf('imei2');
-  const serialIdx = headers.indexOf('serial');
-  const colourIdx = headers.indexOf('colour');
-
-  return lines.slice(1).map(line => {
-    const cols = line.split(',').map(c => c.trim());
-    return {
-      serial_number: cols[serialIdx] || '',
-      imei1: cols[imei1Idx] || null,
-      imei2: cols[imei2Idx] || null,
-      colour: colourIdx >= 0 ? (cols[colourIdx] || null) : null,
-    };
-  }).filter(d => d.serial_number);
-}
 
 export default function AdminPanel() {
   const [damageTypes, setDamageTypes] = useState<DamageType[]>([]);
@@ -55,17 +35,13 @@ export default function AdminPanel() {
   const [partModal, setPartModal] = useState<{ open: boolean; damageTypeId: number; id?: number; value: string; title: string } | null>(null);
   const [devModal, setDevModal] = useState<{ open: boolean; id?: number; value: string; title: string } | null>(null);
 
-  // Device registry import
   const [deviceCount, setDeviceCount] = useState<number | null>(null);
-  const [importing, setImporting] = useState(false);
-  const [importProgress, setImportProgress] = useState('');
-  const fileRef = useRef<HTMLInputElement>(null);
 
   async function loadDamageTypes() { setDamageTypes(await api.get('/api/damage-types')); }
   async function loadDeviceTypes() { setDeviceTypes(await api.get('/api/device-types')); }
   async function loadDeviceCount() {
     const data = await api.get('/api/devices');
-    setDeviceCount(data.length);
+    setDeviceCount(data.count ?? data.length ?? 0);
   }
 
   useEffect(() => {
@@ -73,35 +49,6 @@ export default function AdminPanel() {
     loadDeviceTypes();
     loadDeviceCount();
   }, []);
-
-  async function handleCSVImport(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setImporting(true);
-    setImportProgress('Reading file…');
-
-    const text = await file.text();
-    const devices = parseDeviceCSV(text);
-    if (devices.length === 0) {
-      setImportProgress('No valid rows found. Check CSV format (IMEI1,IMEI2,SERIAL,COLOUR).');
-      setImporting(false);
-      return;
-    }
-
-    const batchSize = 1000;
-    let imported = 0;
-    for (let i = 0; i < devices.length; i += batchSize) {
-      const batch = devices.slice(i, i + batchSize);
-      await api.post('/api/devices/import', { devices: batch });
-      imported += batch.length;
-      setImportProgress(`Importing… ${imported} / ${devices.length}`);
-    }
-
-    setImportProgress(`Done — ${imported.toLocaleString()} devices imported.`);
-    setImporting(false);
-    loadDeviceCount();
-    if (fileRef.current) fileRef.current.value = '';
-  }
 
   // ── Damage Type CRUD ──
   async function saveDamageType(name: string) {
@@ -154,20 +101,9 @@ export default function AdminPanel() {
       </div>
 
       <div className="card" style={{ marginBottom: 32 }}>
-        <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 12 }}>
-          Expected CSV format: <code style={{ background: 'var(--bg-sidebar)', padding: '2px 6px', borderRadius: 4 }}>IMEI1,IMEI2,SERIAL,COLOUR</code>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".csv"
-            onChange={handleCSVImport}
-            disabled={importing}
-            style={{ background: 'none', border: 'none', padding: 0, color: 'var(--text-secondary)', fontSize: 13, cursor: 'pointer' }}
-          />
-          {importing && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{importProgress}</div>}
-          {!importing && importProgress && <div style={{ fontSize: 12, color: 'var(--success)' }}>{importProgress}</div>}
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          The device registry is loaded automatically from <code style={{ background: 'var(--bg-sidebar)', padding: '2px 6px', borderRadius: 4 }}>lookup.csv</code> on server startup.
+          To update the registry, replace the CSV file in the <code style={{ background: 'var(--bg-sidebar)', padding: '2px 6px', borderRadius: 4 }}>api/</code> folder and redeploy.
         </div>
       </div>
 

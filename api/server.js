@@ -3,6 +3,27 @@ const express = require('express');
 const mysql = require('mysql2/promise');
 const path = require('path');
 const cors = require('cors');
+const fs = require('fs');
+
+// ── Device registry (in-memory from lookup.csv) ───────────────
+const deviceRegistry = new Map();
+const csvPath = path.join(__dirname, 'lookup.csv');
+if (fs.existsSync(csvPath)) {
+  const lines = fs.readFileSync(csvPath, 'utf-8').split('\n');
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const [imei1, imei2, serial, colour] = line.split(',');
+    if (serial && serial.trim()) {
+      deviceRegistry.set(serial.trim(), {
+        imei1: imei1?.trim() || null,
+        imei2: imei2?.trim() || null,
+        colour: colour?.trim() || null,
+      });
+    }
+  }
+  console.log(`Device registry loaded: ${deviceRegistry.size} devices`);
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -263,27 +284,15 @@ app.delete('/api/parts/:id', async (req, res) => {
   }
 });
 
-// ── Devices (registry) ────────────────────────────────────────
-app.get('/api/devices', async (req, res) => {
-  try {
-    const [rows] = await pool.query('SELECT * FROM devices ORDER BY serial_number');
-    res.json(rows);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+// ── Devices (registry — served from in-memory Map) ───────────
+app.get('/api/devices', (req, res) => {
+  res.json({ count: deviceRegistry.size });
 });
 
-app.get('/api/devices/lookup', async (req, res) => {
-  try {
-    const { serial } = req.query;
-    const [[device]] = await pool.query(
-      'SELECT * FROM devices WHERE serial_number = ?',
-      [serial]
-    );
-    res.json(device || null);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+app.get('/api/devices/lookup', (req, res) => {
+  const serial = (req.query.serial || '').trim();
+  const device = deviceRegistry.get(serial);
+  res.json(device || null);
 });
 
 app.post('/api/devices/import', async (req, res) => {
